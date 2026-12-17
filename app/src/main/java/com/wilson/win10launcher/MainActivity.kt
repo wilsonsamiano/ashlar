@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
 
     private val packages = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            Prefs.forgetTiles()
             if (::appsPanel.isInitialized) appsPanel.reload()
         }
     }
@@ -169,7 +170,6 @@ class MainActivity : AppCompatActivity() {
         grid.adapter = adapter
         grid.setItemViewCacheSize(24)
         grid.setHasFixedSize(true)
-        grid.setDrawingCacheEnabled(true)
         grid.addOnItemTouchListener(organizeDrag())
         grid.addOnItemTouchListener(swipeAllApps(true))
         appsPanel.list.addOnItemTouchListener(swipeAllApps(false))
@@ -290,7 +290,15 @@ class MainActivity : AppCompatActivity() {
             Leave.NONE -> if (!PageTurn.animating()) PageTurn.flatten(grid)
         }
         leave = Leave.NONE
-        if (::appsPanel.isInitialized) appsPanel.reload()
+        // Let the unfold play first. Sorting the app list mid-animation drops frames.
+        if (::appsPanel.isInitialized) {
+            grid.removeCallbacks(panelResume)
+            grid.postDelayed(panelResume, if (returning == Leave.NONE) 0L else 500L)
+        }
+    }
+
+    private val panelResume = Runnable {
+        if (!isFinishing && !isDestroyed && ::appsPanel.isInitialized) appsPanel.resume()
     }
 
     private fun page(): View = findViewById(android.R.id.content)
@@ -367,6 +375,8 @@ class MainActivity : AppCompatActivity() {
         val iced = prefs.ice
         val same = nextAccent == adapter.accent && plates == adapter.iconShape &&
             vibe == adapter.vista && iced == adapter.ice && next == adapter.tiles()
+        // Start decoding icons now, before the grid binds and asks for them.
+        IconCache.warm(this, next, plates) { adapter.iconPxFor(it, 0) }
         adapter.accent = nextAccent
         adapter.iconShape = plates
         adapter.vista = vibe

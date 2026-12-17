@@ -80,6 +80,7 @@ class Prefs(private val appCtx: Context) {
             return d
         }
         val pm = appCtx.packageManager
+        cachedTiles(raw, pm)?.let { return it }
         val out = mutableListOf<Tile>()
         var retiredHalf = false
         try {
@@ -115,10 +116,56 @@ class Prefs(private val appCtx: Context) {
             sp.edit().putBoolean("clockSeeded", true).apply()
         }
         if (TileGrid.ensurePlaced(out, Tile.GRID) || retiredHalf) saveTiles(out)
+        remember(sp.getString("tiles", null), pm, out)
         return out
     }
 
+    /**
+     * The last parsed tile list, while neither the saved JSON nor the
+     * installed apps have changed. Parsing checks every pinned app with a
+     * package manager call, which used to run on every return to Start.
+     * Copies, because a drag moves tiles in place.
+     */
+    private fun cachedTiles(raw: String, pm: PackageManager): List<Tile>? {
+        val hit = tileCache ?: return null
+        if (hit.raw != raw) return null
+        if (System.currentTimeMillis() - hit.at > TILE_CACHE_MS) return null
+        if (packagesChangedSince(pm, hit.seq)) return null
+        return hit.tiles.map { it.copy() }
+    }
+
+    private fun remember(raw: String?, pm: PackageManager, tiles: List<Tile>) {
+        if (raw == null) return
+        tileCache = TileCache(raw, packageSeq(pm), System.currentTimeMillis(), tiles.map { it.copy() })
+    }
+
+    private class TileCache(val raw: String, val seq: Int, val at: Long, val tiles: List<Tile>)
+
+    companion object {
+        private const val TILE_CACHE_MS = 10 * 60 * 1000L
+        @Volatile private var tileCache: TileCache? = null
+
+        /** An app was installed, removed, or changed. */
+        fun forgetTiles() {
+            tileCache = null
+        }
+
+        fun packageSeq(pm: PackageManager): Int = try {
+            pm.getChangedPackages(0)?.sequenceNumber ?: 0
+        } catch (e: Exception) {
+            0
+        }
+
+        /** True if any app was installed, updated, or removed after [seq]. */
+        fun packagesChangedSince(pm: PackageManager, seq: Int): Boolean = try {
+            pm.getChangedPackages(seq) != null
+        } catch (e: Exception) {
+            true
+        }
+    }
+
     fun saveTiles(tiles: List<Tile>) {
+        tileCache = null
         val arr = JSONArray()
         for (t in tiles) {
             arr.put(
@@ -239,6 +286,24 @@ class Prefs(private val appCtx: Context) {
     }
 
     fun launchCount(pkg: String): Int = launchCounts().optInt(pkg)
+
+    /** Every launch count at once. One JSON parse instead of one per app. */
+    fun launchCountMap(): Map<String, Int> {
+        val counts = launchCounts()
+        val out = HashMap<String, Int>(counts.length() * 2)
+        val keys = counts.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = counts.optInt(k)
+        }
+        return out
+    }
+
+    /** Apps opened at least once, or already here when Ashlar was installed. */
+    fun knownAppSet(): Set<String>? {
+        if (!sp.getBoolean("appsBaselined", false)) return null
+        return knownApps()
+    }
 
     private fun knownApps(): Set<String> = sp.getStringSet("knownApps", emptySet()) ?: emptySet()
 

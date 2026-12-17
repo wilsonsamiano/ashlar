@@ -237,10 +237,19 @@ private class GlassEdge(
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rect = RectF()
     private var paintAlpha = 255
+    /** Gradients for the current bounds. A press ripple redraws every frame. */
+    private val shaderFor = android.graphics.Rect()
+    private var rimShader: Shader? = null
+    private var plateShader: Shader? = null
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.isEmpty) return
+        if (shaderFor != b) {
+            shaderFor.set(b)
+            rimShader = null
+            plateShader = null
+        }
         val shadow = (strip * 0.45f).coerceAtLeast(2f)
         val tile = RectF(
             b.left + shadow * 0.25f,
@@ -258,12 +267,12 @@ private class GlassEdge(
         canvas.drawRoundRect(rect, radius, radius, fill)
 
         // The rim is the glass. Cool, brighter along the top.
-        fill.shader = LinearGradient(
+        fill.shader = rimShader ?: LinearGradient(
             tile.left, tile.top, tile.left, tile.bottom,
             intArrayOf(0xF4FFFFFF.toInt(), 0xC8D5E6F4.toInt(), 0x99778BA3.toInt()),
             floatArrayOf(0f, 0.42f, 1f),
             Shader.TileMode.CLAMP
-        )
+        ).also { rimShader = it }
         canvas.drawRoundRect(tile, radius, radius, fill)
 
         val band = strip.coerceAtMost(minOf(tile.width(), tile.height()) * 0.22f)
@@ -271,12 +280,12 @@ private class GlassEdge(
         val plate = RectF(tile.left + band, tile.top + band, tile.right - band, tile.bottom - band)
         if (plate.width() <= 0f || plate.height() <= 0f) return
 
-        fill.shader = LinearGradient(
+        fill.shader = plateShader ?: LinearGradient(
             plate.left, plate.top, plate.left, plate.bottom,
             mix(accent, 0.16f, 0xF4),
             mix(accent, 0.02f, 0xF7),
             Shader.TileMode.CLAMP
-        )
+        ).also { plateShader = it }
         canvas.drawRoundRect(plate, plateR, plateR, fill)
 
         edge.shader = null
@@ -345,11 +354,18 @@ private class IcePlate(
     private var shader: BitmapShader? = null
     private var shaderBmp: Bitmap? = null
     private val matrix = Matrix()
+    private val loc = IntArray(2)
+    private val glossFor = android.graphics.Rect()
+    private var gloss: Shader? = null
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.isEmpty) return
         rect.set(b)
+        if (glossFor != b) {
+            glossFor.set(b)
+            gloss = null
+        }
         val rad = if (capsule) {
             minOf(rect.width(), rect.height()) / 2f
         } else {
@@ -367,7 +383,6 @@ private class IcePlate(
         val view = host
         fill.alpha = 255
         if (bmp != null && view != null && view.isAttachedToWindow) {
-            val loc = IntArray(2)
             view.getLocationInWindow(loc)
             val root = view.rootView
             val sx = root.width.coerceAtLeast(1) / bmp.width.toFloat()
@@ -395,14 +410,14 @@ private class IcePlate(
         fill.color = if (dark) 0xA8F4F7FB.toInt() else 0xB8FFFFFF.toInt()
         canvas.drawRoundRect(rect, rad, rad, fill)
 
-        fill.shader = RadialGradient(
+        fill.shader = gloss ?: RadialGradient(
             rect.left + rect.width() * 0.32f,
             rect.top + rect.height() * 0.18f,
             rect.width().coerceAtLeast(rect.height()) * 0.72f,
             intArrayOf(0xF2FFFFFF.toInt(), 0x66FFFFFF, 0x00FFFFFF),
             floatArrayOf(0f, 0.28f, 1f),
             Shader.TileMode.CLAMP
-        )
+        ).also { gloss = it }
         canvas.drawRoundRect(rect, rad, rad, fill)
 
         val lip = 8f.coerceAtMost(rect.height() * 0.18f)

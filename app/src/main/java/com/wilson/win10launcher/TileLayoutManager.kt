@@ -20,6 +20,7 @@ class TileLayoutManager(
 ) : RecyclerView.LayoutManager() {
 
     private val slots = ArrayList<Rect>()
+    private val showingScratch = HashSet<Int>()
     private var scrollOffset = 0
     private var contentHeight = 0
     /** Pixels the tiles are pulled past the edge. Positive moves them down. */
@@ -44,17 +45,22 @@ class TileLayoutManager(
         spring = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 480
             interpolator = android.view.animation.OvershootInterpolator(1.35f)
+            // Slide the tiles that are already on screen. A requestLayout per
+            // frame re-measured and re-placed every tile 60 times a second.
             addUpdateListener {
                 val t = it.animatedValue as Float
-                bungee = (from * (1f - t)).toInt()
-                requestLayout()
+                val next = (from * (1f - t)).toInt()
+                if (next != bungee) {
+                    offsetChildrenVertical(next - bungee)
+                    bungee = next
+                }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (bungee != 0) offsetChildrenVertical(-bungee)
                     bungee = 0
                     pull = 0f
                     spring = null
-                    requestLayout()
                 }
             })
             start()
@@ -148,6 +154,36 @@ class TileLayoutManager(
         offsetChildrenVertical(-travel)
         fill(recycler)
         return travel
+    }
+
+    /**
+     * Tell RecyclerView which tiles are about to scroll in, so it binds them
+     * between frames instead of in the middle of one.
+     */
+    override fun collectAdjacentPrefetchPositions(
+        dx: Int,
+        dy: Int,
+        state: RecyclerView.State,
+        layoutPrefetchRegistry: RecyclerView.LayoutManager.LayoutPrefetchRegistry
+    ) {
+        if (dy == 0 || slots.isEmpty() || height <= 0) return
+        val reach = height / 2
+        val top: Int
+        val bottom: Int
+        if (dy > 0) {
+            top = scrollOffset + height
+            bottom = top + dy + reach
+        } else {
+            bottom = scrollOffset
+            top = bottom + dy - reach
+        }
+        val count = minOf(slots.size, state.itemCount)
+        for (pos in 0 until count) {
+            val slot = slots[pos]
+            if (slot.bottom <= top || slot.top >= bottom) continue
+            val edge = if (dy > 0) slot.top - (scrollOffset + height) else scrollOffset - slot.bottom
+            layoutPrefetchRegistry.addPosition(pos, edge.coerceAtLeast(0))
+        }
     }
 
     private fun resist(raw: Float): Int {
@@ -248,7 +284,8 @@ class TileLayoutManager(
             }
             i--
         }
-        val showing = HashSet<Int>()
+        val showing = showingScratch
+        showing.clear()
         for (n in 0 until childCount) {
             showing.add(getPosition(getChildAt(n)!!))
         }

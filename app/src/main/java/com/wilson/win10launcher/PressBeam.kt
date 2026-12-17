@@ -174,6 +174,10 @@ object PressBeam {
         var color = 0xFF0078D7.toInt()
         private val wash = Paint(Paint.ANTI_ALIAS_FLAG)
         private val bloom = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val bloomMatrix = android.graphics.Matrix()
+        private var bloomShader: RadialGradient? = null
+        private var bloomColor = 0
+        private var bloomRadius = 0f
 
         override fun draw(canvas: Canvas) {
             val b = bounds
@@ -188,16 +192,27 @@ object PressBeam {
             canvas.drawRect(left, top, right, bottom, wash)
             wash.color = Color.argb((0x42 * alphaF).toInt().coerceIn(0, 255), 255, 255, 255)
             canvas.drawRect(left, top, right, bottom, wash)
-            bloom.shader = RadialGradient(
-                hotX, hotY, radius,
-                intArrayOf(
-                    Color.argb((0xB0 * alphaF).toInt().coerceIn(0, 255), 255, 255, 255),
-                    Color.argb((0x38 * alphaF).toInt().coerceIn(0, 255), r, g, bl),
-                    Color.argb(0, r, g, bl)
-                ),
-                floatArrayOf(0f, 0.42f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            // One gradient per press, centred on 0,0 and moved with a matrix.
+            // A new shader on every finger move was garbage on every frame.
+            val glow = bloomShader?.takeIf { bloomColor == color && bloomRadius == radius }
+                ?: RadialGradient(
+                    0f, 0f, radius,
+                    intArrayOf(
+                        Color.argb(0xB0, 255, 255, 255),
+                        Color.argb(0x38, r, g, bl),
+                        Color.argb(0, r, g, bl)
+                    ),
+                    floatArrayOf(0f, 0.42f, 1f),
+                    Shader.TileMode.CLAMP
+                ).also {
+                    bloomShader = it
+                    bloomColor = color
+                    bloomRadius = radius
+                }
+            bloomMatrix.setTranslate(hotX, hotY)
+            glow.setLocalMatrix(bloomMatrix)
+            bloom.shader = glow
+            bloom.alpha = (255 * alphaF).toInt().coerceIn(0, 255)
             canvas.drawCircle(hotX, hotY, radius, bloom)
         }
 

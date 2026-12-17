@@ -48,10 +48,16 @@ object PageTurn {
     private const val IN_MS = 350L
     private const val SLIDE_MS = 300L
     private const val EXPO = 6f
-    private const val PUSH_MS = 120L
-    /** Long on purpose so a slow screen still paints the whole turn. */
-    private const val FEATHER_OUT = 320L
-    private const val FEATHER_IN = 380L
+    private const val PUSH_MS = 70L
+    /** Long enough that a slow screen still paints the whole turn. */
+    private const val FEATHER_OUT = 260L
+    private const val FEATHER_IN = 340L
+    /**
+     * The app is started this far into the fold, not after it. A new app takes
+     * a few hundred ms to draw its first frame anyway, so the rest of the turn
+     * plays while it loads instead of before it starts loading.
+     */
+    private const val LAUNCH_AT = 0.55f
 
     /** Left hinge. Negative: Android's positive rotationY is the mirror of WP7. */
     private const val OPEN = -72f
@@ -186,7 +192,10 @@ object PageTurn {
             hinge(page)
             page.translationX = 0f
             page.rotationY = 0f
-            spin(page, OPEN, FEATHER_OUT, easeOut = false, hold = true) {
+            spin(
+                page, OPEN, FEATHER_OUT, easeOut = false, hold = true,
+                fireAt = (FEATHER_OUT * LAUNCH_AT).toLong()
+            ) {
                 freeze(grid, false)
                 then()
             }
@@ -441,6 +450,7 @@ object PageTurn {
         ms: Long,
         easeOut: Boolean,
         hold: Boolean,
+        fireAt: Long = ms,
         then: (() -> Unit)? = null
     ) {
         page.animate().cancel()
@@ -453,7 +463,7 @@ object PageTurn {
             .setDuration(ms)
             .setInterpolator(if (easeOut) EASE_OUT else EASE_IN)
             .start()
-        later(ms) {
+        later(fireAt.coerceIn(0L, ms)) {
             if (!hold) release(page)
             then?.invoke()
         }

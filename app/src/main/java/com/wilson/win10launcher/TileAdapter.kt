@@ -1,6 +1,5 @@
 package com.wilson.win10launcher
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -249,13 +248,16 @@ class TileAdapter(
         val gap = dp(2)
         val unit = cellSize(h.root)
         val lp = h.root.layoutParams as RecyclerView.LayoutParams
-        lp.setMargins(gap, gap, gap, gap)
-
         val rows = if (t == null) Tile.rows(Tile.SMALL) else Tile.rows(t.size)
         val faceH = (unit * rows - gap * 2).coerceAtLeast(dp(36))
-        lp.width = ViewGroup.LayoutParams.MATCH_PARENT
-        lp.height = ViewGroup.LayoutParams.MATCH_PARENT
-        h.root.layoutParams = lp
+        if (lp.leftMargin != gap || lp.topMargin != gap || lp.rightMargin != gap || lp.bottomMargin != gap ||
+            lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT
+        ) {
+            lp.setMargins(gap, gap, gap, gap)
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+            h.root.layoutParams = lp
+        }
         h.root.background = null
         h.root.isClickable = false
         val faceLp = h.face.layoutParams as FrameLayout.LayoutParams
@@ -278,6 +280,7 @@ class TileAdapter(
                 gravity = android.view.Gravity.CENTER
                 marginStart = 0
             }
+            h.icon.tag = null
             h.icon.setImageResource(android.R.drawable.ic_input_add)
             h.icon.imageTintList = ColorStateList.valueOf(ink)
             h.icon.visibility = View.VISIBLE
@@ -293,6 +296,8 @@ class TileAdapter(
         val iconLp = h.icon.layoutParams as FrameLayout.LayoutParams
         val labelLp = h.label.layoutParams as FrameLayout.LayoutParams
         if (t.isClock()) {
+            h.icon.tag = null
+            h.icon.setImageDrawable(null)
             h.icon.visibility = View.GONE
             h.time.visibility = View.VISIBLE
             h.time.text = Tile.timeText(ctx)
@@ -367,11 +372,7 @@ class TileAdapter(
         sizeIcon(h.icon, iconPx)
         h.icon.layoutParams = iconLp
         h.label.layoutParams = labelLp
-        try {
-            h.icon.setImageDrawable(tileIcon(t.pkg, t.cls, iconPx))
-        } catch (e: Exception) {
-            h.icon.setImageDrawable(null)
-        }
+        bindIcon(h, t, iconPx)
         h.label.visibility = View.VISIBLE
         h.label.text = t.label
         h.face.setOnClickListener {
@@ -398,9 +399,35 @@ class TileAdapter(
         }
     }
 
-    private fun tileIcon(pkg: String, cls: String, size: Int): Drawable? {
-        val raw = ctx.packageManager.getActivityIcon(ComponentName(pkg, cls))
-        return IconMasks.apply(ctx.resources, raw, iconShape, size)
+    /**
+     * Icon from the cache, or filled in a moment later from a background thread.
+     * A bind never waits on the package manager, so scrolling and coming back
+     * home don't stall on icon decodes.
+     */
+    private fun bindIcon(h: VH, t: Tile, size: Int) {
+        val shape = iconShape
+        val want = "${t.pkg}/${t.cls}|$shape|$size"
+        if (h.icon.tag == want && h.icon.drawable != null) return
+        h.icon.tag = want
+        val ready = IconCache.peek(ctx, t.pkg, t.cls, shape, size)
+        if (ready != null) {
+            h.icon.setImageDrawable(ready)
+            return
+        }
+        h.icon.setImageDrawable(null)
+        IconCache.load(ctx, t.pkg, t.cls, shape, size) { d ->
+            if (h.icon.tag == want) h.icon.setImageDrawable(d)
+        }
+    }
+
+    /** Icon size a tile will ask for, so the cache can be filled before binding. */
+    fun iconPxFor(t: Tile, gridWidth: Int): Int {
+        val inner = if (gridWidth > 0) gridWidth else ctx.resources.displayMetrics.widthPixels - dp(16)
+        val unit = (inner / Tile.GRID).coerceAtLeast(1)
+        val faceH = (unit * Tile.rows(t.size) - dp(2) * 2).coerceAtLeast(dp(36))
+        return (faceH * if (t.size == Tile.SMALL || t.size == Tile.HALF) 0.52f else 0.46f)
+            .toInt()
+            .coerceAtLeast(dp(32))
     }
 
     private fun cellSize(view: View): Int {

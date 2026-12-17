@@ -33,6 +33,18 @@ class AllAppsPanel(
     private var all: List<AppList.App> = emptyList()
     private val adapter = AppsAdapter()
     private val icons = java.util.concurrent.ConcurrentHashMap<String, Drawable>()
+    /** Icons with the mask already drawn, by app and shape. Filled off the UI thread. */
+    private val masked = java.util.concurrent.ConcurrentHashMap<String, Drawable.ConstantState>()
+    private val rowIconPx = (44 * activity.resources.displayMetrics.density).toInt()
+
+    private fun maskedIcon(key: String, raw: Drawable, shape: String): Drawable {
+        val mk = key + "|" + shape
+        masked[mk]?.let { return it.newDrawable(activity.resources) }
+        val copy = raw.constantState?.newDrawable(activity.resources) ?: raw
+        val out = IconMasks.apply(activity.resources, copy, shape, rowIconPx)
+        out.constantState?.let { masked[mk] = it }
+        return out.constantState?.newDrawable(activity.resources) ?: out
+    }
 
     fun bind() {
         val title = page.findViewById<TextView>(R.id.titleBar)
@@ -59,8 +71,30 @@ class AllAppsPanel(
         preloadIcons()
     }
 
+    private var seenSeq = Int.MIN_VALUE
+
+    /**
+     * Coming back to Start. Only re-scan the apps if something was installed,
+     * removed, or updated. A full scan loads every label on a second thread,
+     * and it used to start on every return, right on top of the unfold.
+     * Otherwise just re-sort New and Most used, which is cheap.
+     */
+    fun resume() {
+        val pm = activity.packageManager
+        if (seenSeq == Int.MIN_VALUE || Prefs.packagesChangedSince(pm, seenSeq)) {
+            reload()
+        } else {
+            val q = search.text?.toString().orEmpty().trim().lowercase()
+            val filtered = if (q.isEmpty()) all else all.filter { it.label.lowercase().contains(q) }
+            val rows = buildSections(filtered, q.isEmpty())
+            if (rows != adapter.current()) adapter.submit(rows)
+        }
+    }
+
     /** Pull a fresh app list. Newly installed apps land in New until they are opened. */
     fun reload() {
+        seenSeq = Prefs.packageSeq(activity.packageManager)
+        IconCache.clear()
         AppList.refreshAsync(activity.packageManager) { fresh ->
             if (activity.isDestroyed) return@refreshAsync
             val next = (fresh + AppList.App(Tile.CLOCK_PKG, Tile.CLOCK_CLS, "Clock"))
@@ -79,17 +113,22 @@ class AllAppsPanel(
     private fun preloadIcons() {
         val apps = all
         val pm = activity.packageManager
+        val shape = prefs.iconShape
         val missing = apps.filter { app ->
-            !Tile.isClock(app.pkg, app.cls) && !icons.containsKey(app.pkg + "\n" + app.cls)
+            val key = app.pkg + "\n" + app.cls
+            !Tile.isClock(app.pkg, app.cls) && (!icons.containsKey(key) || !masked.containsKey(key + "|" + shape))
         }
         if (missing.isEmpty()) return
         Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             var n = 0
             for (app in missing) {
                 val key = app.pkg + "\n" + app.cls
-                if (icons.containsKey(key)) continue
                 try {
-                    icons[key] = pm.getActivityIcon(android.content.ComponentName(app.pkg, app.cls))
+                    val raw = icons[key]
+                        ?: pm.getActivityIcon(android.content.ComponentName(app.pkg, app.cls)).also { icons[key] = it }
+                    // Draw the mask here too, so binding a row is only a lookup.
+                    maskedIcon(key, raw, shape)
                 } catch (_: Exception) {
                 }
                 n++
@@ -114,9 +153,15 @@ class AllAppsPanel(
     private fun buildSections(apps: List<AppList.App>, grouped: Boolean): List<Row> {
         val rows = mutableListOf<Row>()
         if (grouped) {
-            val fresh = apps.filter { prefs.isNewApp(it.pkg) }
-            val used = apps.filter { !prefs.isNewApp(it.pkg) && prefs.launchCount(it.pkg) > 0 }
-                .sortedWith(compareByDescending<AppList.App> { prefs.launchCount(it.pkg) }
+            // Read the counts and the known set once. Asking per app parsed
+            // the launch JSON hundreds of times on the UI thread.
+            val known = prefs.knownAppSet()
+            val self = activity.packageName
+            val counts = prefs.launchCountMap()
+            fun isNew(pkg: String) = known != null && pkg != self && pkg !in known
+            val fresh = apps.filter { isNew(it.pkg) }
+            val used = apps.filter { !isNew(it.pkg) && (counts[it.pkg] ?: 0) > 0 }
+                .sortedWith(compareByDescending<AppList.App> { counts[it.pkg] ?: 0 }
                     .thenBy { it.label.lowercase() })
                 .take(prefs.topAppCount)
             if (fresh.isNotEmpty()) {
@@ -190,8 +235,15 @@ class AllAppsPanel(
 
     private inner class AppsAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         private var rows: List<Row> = emptyList()
+        /** Theme colors, read once per list instead of once per row. */
+        private var ink = prefs.fgColor()
+        private var accent = prefs.accentColor
+        private var shape = prefs.iconShape
         fun submit(r: List<Row>) {
             rows = r
+            ink = prefs.fgColor()
+            accent = prefs.accentColor
+            shape = prefs.iconShape
             notifyDataSetChanged()
         }
         fun current() = rows
@@ -205,7 +257,7 @@ class AllAppsPanel(
                 AppVH(inf.inflate(R.layout.item_app, parent, false)).also { vh ->
                     vh.itemView.isLongClickable = false
                     vh.itemView.setOnTouchListener { v, e ->
-                        PressBeam.onTouch(v, vh.icon, e, prefs.accentColor) {
+                        PressBeam.onTouch(v, vh.icon, e, accent) {
                             val app = vh.app ?: return@onTouch
                             menu(app, v)
                         }
@@ -219,24 +271,22 @@ class AllAppsPanel(
                     val vh = h as HeaderVH
                     vh.letter.text = r.title
                     vh.letter.setTextColor(android.graphics.Color.WHITE)
-                    vh.box.setBackgroundColor(prefs.accentColor)
+                    vh.box.setBackgroundColor(accent)
                     vh.itemView.setOnClickListener { if (r.letter != null) letters() }
                 }
                 is Row.Item -> {
                     val vh = h as AppVH
                     vh.app = r.app
                     vh.label.text = r.app.label
-                    vh.label.setTextColor(prefs.fgColor())
+                    vh.label.setTextColor(ink)
                     val key = r.app.pkg + "\n" + r.app.cls
                     val raw = icons[key]
                     if (Tile.isClock(r.app.pkg, r.app.cls)) {
                         vh.icon.setImageResource(android.R.drawable.ic_lock_idle_alarm)
-                        vh.icon.imageTintList = ColorStateList.valueOf(prefs.fgColor())
+                        vh.icon.imageTintList = ColorStateList.valueOf(ink)
                     } else if (raw != null) {
                         vh.icon.imageTintList = null
-                        val copy = raw.constantState?.newDrawable(activity.resources) ?: raw
-                        val iconPx = (44 * activity.resources.displayMetrics.density).toInt()
-                        vh.icon.setImageDrawable(IconMasks.apply(activity.resources, copy, prefs.iconShape, iconPx))
+                        vh.icon.setImageDrawable(maskedIcon(key, raw, shape))
                     } else {
                         vh.icon.imageTintList = null
                         vh.icon.setImageDrawable(null)
