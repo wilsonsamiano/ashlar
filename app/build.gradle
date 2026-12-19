@@ -11,8 +11,8 @@ android {
         applicationId = "com.wilson.win10launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 84
-        versionName = "4.16"
+        versionCode = 85
+        versionName = "4.17"
     }
 
     signingConfigs {

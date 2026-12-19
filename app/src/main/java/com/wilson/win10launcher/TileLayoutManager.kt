@@ -29,9 +29,11 @@ class TileLayoutManager(
     private var pull = 0f
     private var spring: android.animation.ValueAnimator? = null
     var allowBungee = false
-    /** Landscape pans sideways, like the Windows 8 start screen. Portrait stays vertical. */
+    /** Landscape pans the same arrangement sideways. Portrait stays vertical. */
     var horizontal = false
         private set
+    private var rowsPerPage = 1
+    private val visualToRaw = HashMap<Int, Int>()
 
     fun hasBungee() = bungee != 0 || pull != 0f
 
@@ -238,11 +240,12 @@ class TileLayoutManager(
         val col = kotlin.math.round((viewLeft - paddingLeft) / cell).toInt()
         val row = kotlin.math.round((viewTop + scrollOffset - paddingTop) / cell).toInt()
         if (!horizontal) return col.coerceAtLeast(0) to row.coerceAtLeast(0)
-        val bandH = height - paddingTop - paddingBottom
-        val side = if (bandH > 0) bandH / cols else 1
-        val gridX = kotlin.math.round((viewLeft + scrollOffset - paddingLeft) / side.toFloat()).toInt().coerceAtLeast(0)
-        val local = kotlin.math.round((viewTop - paddingTop) / side.toFloat()).toInt().coerceAtLeast(0)
-        return (gridX % cols) to (gridX / cols * cols + local)
+        val gridX = kotlin.math.round((viewLeft + scrollOffset - paddingLeft) / cell.toFloat()).toInt().coerceAtLeast(0)
+        val local = kotlin.math.round((viewTop - paddingTop) / cell.toFloat()).toInt().coerceAtLeast(0)
+        val page = gridX / cols
+        val visual = page * rowsPerPage + local
+        val raw = visualToRaw[visual] ?: visual
+        return (gridX % cols) to raw.coerceAtLeast(0)
     }
 
     private fun pack() {
@@ -260,13 +263,11 @@ class TileLayoutManager(
             }
             return true
         }
-        var bottom = paddingTop
-        var right = paddingLeft
+        val colOf = IntArray(itemCount)
+        val rowOf = IntArray(itemCount)
+        val wOf = IntArray(itemCount)
+        val hOf = IntArray(itemCount)
         var depth = 0
-        val side = if (horizontal) {
-            val band = height - paddingTop - paddingBottom
-            if (band > 0) band / cols else cell
-        } else cell
         for (i in 0 until itemCount) {
             val w = spanOf(i).coerceIn(1, cols)
             val h = rowsOf(i).coerceAtLeast(1)
@@ -298,32 +299,55 @@ class TileLayoutManager(
                     if (!found) row++
                 }
             }
+            colOf[i] = col
+            rowOf[i] = row
+            wOf[i] = w
+            hOf[i] = h
+            if (row + h > depth) depth = row + h
+        }
+        visualToRaw.clear()
+        val shiftAt = HashMap<Int, Int>()
+        if (horizontal) {
+            val usableH = (height - paddingTop - paddingBottom).coerceAtLeast(cell)
+            rowsPerPage = (usableH / cell).coerceAtLeast(1)
+            val heightAtRow = HashMap<Int, Int>()
+            for (i in 0 until itemCount) {
+                val prev = heightAtRow[rowOf[i]] ?: 0
+                if (hOf[i] > prev) heightAtRow[rowOf[i]] = hOf[i]
+            }
+            var shift = 0
+            for (raw in heightAtRow.keys.sorted()) {
+                val h = heightAtRow[raw] ?: 1
+                val local = (raw + shift) % rowsPerPage
+                if (h < rowsPerPage && local + h > rowsPerPage) shift += rowsPerPage - local
+                shiftAt[raw] = shift
+                visualToRaw[raw + shift] = raw
+            }
+        }
+        var bottom = paddingTop
+        var right = paddingLeft
+        for (i in 0 until itemCount) {
+            val col = colOf[i]
+            val row = rowOf[i]
+            val w = wOf[i]
+            val h = hOf[i]
             val rect = if (horizontal) {
-                val (page, local) = bandOf(row, h)
-                val left = paddingLeft + (page * cols + col) * side
-                val top = paddingTop + local * side
-                Rect(left, top, left + w * side, top + h * side)
+                val visual = row + (shiftAt[row] ?: 0)
+                val page = visual / rowsPerPage
+                val local = visual % rowsPerPage
+                val left = paddingLeft + (page * cols + col) * cell
+                val top = paddingTop + local * cell
+                Rect(left, top, left + w * cell, top + h * cell)
             } else {
                 val left = paddingLeft + col * cell
                 val top = paddingTop + row * cell
                 Rect(left, top, left + w * cell, top + h * cell)
             }
             slots.add(rect)
-            if (row + h > depth) depth = row + h
             if (rect.bottom > bottom) bottom = rect.bottom
             if (rect.right > right) right = rect.right
         }
-        contentExtent = (if (horizontal) right + paddingRight else bottom + paddingBottom)
-    }
-
-    /** Which sideways band a tile belongs to, so a tile is not cut by the screen edge. */
-    private fun bandOf(row: Int, h: Int): Pair<Int, Int> {
-        val band = cols
-        if (row < 0) return 0 to 0
-        if (h >= band) return (row / band) to 0
-        val page = row / band
-        val local = row % band
-        return if (local + h > band) (page + 1) to 0 else page to local
+        contentExtent = if (horizontal) right + paddingRight else bottom + paddingBottom
     }
 
     private fun viewport() = if (horizontal) width else height

@@ -438,16 +438,22 @@ class MainActivity : AppCompatActivity() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
-                    val horizontal = kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f && kotlin.math.abs(dx) > dp(24)
-                    val lm = rv.layoutManager as? TileLayoutManager
-                    // In landscape the tiles own the sideways pan. All Apps opens
-                    // only once the finger is already at the far edge.
-                    if (lm?.horizontal == true && !drawerOpen) {
-                        val towardApps = fromStart && dx < 0f
-                        val backToStart = !fromStart && dx > 0f
-                        val atFarEdge = towardApps && !rv.canScrollHorizontally(1)
-                        if ((towardApps && !atFarEdge) || (!towardApps && !backToStart)) return false
+                    val verticalMenu = pager.width > pager.height
+                    if (verticalMenu) {
+                        // Windows 8: the menu is a swipe up. Left and right stay on the tiles.
+                        val vertical = kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.6f && kotlin.math.abs(dy) > dp(24)
+                        val up = fromStart && dy < 0f && vertical && !drawerOpen
+                        val down = !fromStart && dy > 0f && vertical && !rv.canScrollVertically(-1)
+                        if (up || down) {
+                            dragging = true
+                            drawerDragging = true
+                            drawerAnim?.cancel()
+                            applyDrawer(origin + dy)
+                            return true
+                        }
+                        return false
                     }
+                    val horizontal = kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f && kotlin.math.abs(dx) > dp(24)
                     val left = fromStart && dx < 0f && horizontal
                     val right = !fromStart && dx > 0f && horizontal
                     if (left || right) {
@@ -464,42 +470,61 @@ class MainActivity : AppCompatActivity() {
 
         override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
             if (!dragging) return
-            val w = pageWidth()
             when (e.actionMasked) {
-                MotionEvent.ACTION_MOVE -> applyDrawer(origin + (e.rawX - downRawX))
+                MotionEvent.ACTION_MOVE -> {
+                    val delta = if (menuVertical()) e.rawY - downRawY else e.rawX - downRawX
+                    applyDrawer(origin + delta)
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     dragging = false
                     drawerDragging = false
+                    val span = menuSpan()
                     val shown = -drawerX
                     val open = if (e.actionMasked == MotionEvent.ACTION_CANCEL) drawerOpen
-                    else if (origin > -w * 0.5f) shown > w * 0.18f
-                    else shown > w * 0.82f
+                    else if (origin > -span * 0.5f) shown > span * 0.18f
+                    else shown > span * 0.82f
                     settleDrawer(open)
                 }
             }
         }
     }
 
+    private fun menuVertical() = ::pager.isInitialized && pager.width > pager.height
+
     private fun pageWidth(): Float = pager.width.toFloat().coerceAtLeast(1f)
 
+    private fun menuSpan(): Float {
+        return if (menuVertical()) pager.height.toFloat().coerceAtLeast(1f) else pageWidth()
+    }
+
     private fun placeDrawer() {
-        if (pager.width <= 0) return
+        if (pager.width <= 0 || pager.height <= 0) return
         pager.translationX = 0f
+        pager.translationY = 0f
         if (!drawerDragging && drawerAnim?.isRunning != true) {
-            applyDrawer(if (drawerOpen) -pager.width.toFloat() else 0f)
+            applyDrawer(if (drawerOpen) -menuSpan() else 0f)
         }
         if (allAppsPage.visibility != View.VISIBLE) allAppsPage.visibility = View.VISIBLE
     }
 
-    private fun applyDrawer(x: Float) {
-        val w = pageWidth()
-        drawerX = x.coerceIn(-w, 0f)
-        startPage.translationX = drawerX
-        allAppsPage.translationX = drawerX + w
+    private fun applyDrawer(offset: Float) {
+        val span = menuSpan()
+        drawerX = offset.coerceIn(-span, 0f)
+        if (menuVertical()) {
+            startPage.translationX = 0f
+            allAppsPage.translationX = 0f
+            startPage.translationY = drawerX
+            allAppsPage.translationY = drawerX + span
+        } else {
+            startPage.translationY = 0f
+            allAppsPage.translationY = 0f
+            startPage.translationX = drawerX
+            allAppsPage.translationX = drawerX + span
+        }
     }
 
     private fun settleDrawer(open: Boolean) {
-        val target = if (open) -pageWidth() else 0f
+        val target = if (open) -menuSpan() else 0f
         drawerOpen = open
         if (!open) appsPanel.hideKeyboard()
         drawerAnim?.cancel()
