@@ -152,6 +152,11 @@ class MainActivity : AppCompatActivity() {
         )
         grid.itemAnimator = null
         grid.overScrollMode = View.OVER_SCROLL_NEVER
+        grid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val land = grid.width > grid.height
+            grid.isHorizontalScrollBarEnabled = land
+            grid.isVerticalScrollBarEnabled = !land
+        }
         grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
                 val lm = rv.layoutManager as? TileLayoutManager ?: return
@@ -434,6 +439,15 @@ class MainActivity : AppCompatActivity() {
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
                     val horizontal = kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f && kotlin.math.abs(dx) > dp(24)
+                    val lm = rv.layoutManager as? TileLayoutManager
+                    // In landscape the tiles own the sideways pan. All Apps opens
+                    // only once the finger is already at the far edge.
+                    if (lm?.horizontal == true && !drawerOpen) {
+                        val towardApps = fromStart && dx < 0f
+                        val backToStart = !fromStart && dx > 0f
+                        val atFarEdge = towardApps && !rv.canScrollHorizontally(1)
+                        if ((towardApps && !atFarEdge) || (!towardApps && !backToStart)) return false
+                    }
                     val left = fromStart && dx < 0f && horizontal
                     val right = !fromStart && dx > 0f && horizontal
                     if (left || right) {
@@ -857,11 +871,20 @@ class MainActivity : AppCompatActivity() {
                     lastY = e.y
                     val edge = dp(36)
                     val step = dp(14)
-                    val topBefore = view.top
-                    if (e.y < edge) rv.scrollBy(0, -step)
-                    else if (e.y > rv.height - edge) rv.scrollBy(0, step)
-                    val shifted = view.top - topBefore
-                    if (shifted != 0) view.translationY -= shifted
+                    val lm = rv.layoutManager as? TileLayoutManager
+                    if (lm?.horizontal == true) {
+                        val leftBefore = view.left
+                        if (e.x < edge) rv.scrollBy(-step, 0)
+                        else if (e.x > rv.width - edge) rv.scrollBy(step, 0)
+                        val shifted = view.left - leftBefore
+                        if (shifted != 0) view.translationX -= shifted
+                    } else {
+                        val topBefore = view.top
+                        if (e.y < edge) rv.scrollBy(0, -step)
+                        else if (e.y > rv.height - edge) rv.scrollBy(0, step)
+                        val shifted = view.top - topBefore
+                        if (shifted != 0) view.translationY -= shifted
+                    }
                     previewHover(rv, view)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {

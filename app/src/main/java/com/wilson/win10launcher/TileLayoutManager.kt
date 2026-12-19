@@ -22,12 +22,16 @@ class TileLayoutManager(
     private val slots = ArrayList<Rect>()
     private val showingScratch = HashSet<Int>()
     private var scrollOffset = 0
-    private var contentHeight = 0
-    /** Pixels the tiles are pulled past the edge. Positive moves them down. */
+    /** Length of the grid along the scroll direction. */
+    private var contentExtent = 0
+    /** Pixels the tiles are pulled past the edge. Positive moves them down, or right. */
     private var bungee = 0
     private var pull = 0f
     private var spring: android.animation.ValueAnimator? = null
     var allowBungee = false
+    /** Landscape pans sideways, like the Windows 8 start screen. Portrait stays vertical. */
+    var horizontal = false
+        private set
 
     fun hasBungee() = bungee != 0 || pull != 0f
 
@@ -51,13 +55,13 @@ class TileLayoutManager(
                 val t = it.animatedValue as Float
                 val next = (from * (1f - t)).toInt()
                 if (next != bungee) {
-                    offsetChildrenVertical(next - bungee)
+                    offsetAlong(next - bungee)
                     bungee = next
                 }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (bungee != 0) offsetChildrenVertical(-bungee)
+                    if (bungee != 0) offsetAlong(-bungee)
                     bungee = 0
                     pull = 0f
                     spring = null
@@ -74,7 +78,9 @@ class TileLayoutManager(
         )
     }
 
-    override fun canScrollVertically() = true
+    override fun canScrollVertically() = !horizontal
+
+    override fun canScrollHorizontally() = horizontal
 
     override fun supportsPredictiveItemAnimations() = false
 
@@ -85,11 +91,18 @@ class TileLayoutManager(
         if (itemCount == 0) {
             detachAndScrapAttachedViews(recycler)
             slots.clear()
-            contentHeight = 0
+            contentExtent = 0
             scrollOffset = 0
             return
         }
-        if (state.isPreLayout || width <= 0) return
+        if (state.isPreLayout || width <= 0 || height <= 0) return
+        val land = width > height
+        if (land != horizontal) {
+            horizontal = land
+            scrollOffset = 0
+            bungee = 0
+            pull = 0f
+        }
         val keep = held
         val keepX = keep?.translationX ?: 0f
         val keepY = keep?.translationY ?: 0f
@@ -99,7 +112,7 @@ class TileLayoutManager(
             i--
         }
         pack()
-        val maxScroll = (contentHeight - height).coerceAtLeast(0)
+        val maxScroll = (contentExtent - viewport()).coerceAtLeast(0)
         if (scrollOffset > maxScroll) scrollOffset = maxScroll
         if (scrollOffset < 0) scrollOffset = 0
         fill(recycler)
@@ -112,46 +125,55 @@ class TileLayoutManager(
         dy: Int,
         recycler: RecyclerView.Recycler,
         state: RecyclerView.State
-    ): Int {
-        if (dy == 0 || itemCount == 0) return 0
-        val maxScroll = (contentHeight - height).coerceAtLeast(0)
+    ): Int = if (horizontal) 0 else scrollBy(dy, recycler)
+
+    override fun scrollHorizontallyBy(
+        dx: Int,
+        recycler: RecyclerView.Recycler,
+        state: RecyclerView.State
+    ): Int = if (!horizontal) 0 else scrollBy(dx, recycler)
+
+    private fun scrollBy(delta: Int, recycler: RecyclerView.Recycler): Int {
+        if (delta == 0 || itemCount == 0) return 0
+        val view = viewport()
+        val maxScroll = (contentExtent - view).coerceAtLeast(0)
         if (allowBungee && (bungee != 0 || pull != 0f)) {
             spring?.cancel()
             spring = null
-            pull -= dy
+            pull -= delta
             val sameSide = (bungee > 0 && pull > 0f) || (bungee < 0 && pull < 0f)
             if (!sameSide) {
-                offsetChildrenVertical(-bungee)
+                offsetAlong(-bungee)
                 val rest = (-pull).toInt()
                 bungee = 0
                 pull = 0f
-                if (rest != 0) scrollVerticallyBy(rest, recycler, state)
-                return dy
+                if (rest != 0) scrollBy(rest, recycler)
+                return delta
             }
             val next = resist(pull)
-            offsetChildrenVertical(next - bungee)
+            offsetAlong(next - bungee)
             bungee = next
-            return dy
+            return delta
         }
         val travel = when {
-            dy > 0 -> dy.coerceAtMost(maxScroll - scrollOffset)
-            else -> dy.coerceAtLeast(-scrollOffset)
+            delta > 0 -> delta.coerceAtMost(maxScroll - scrollOffset)
+            else -> delta.coerceAtLeast(-scrollOffset)
         }
-        if (allowBungee && travel != dy) {
+        if (allowBungee && travel != delta) {
             if (travel != 0) {
                 scrollOffset += travel
-                offsetChildrenVertical(-travel)
+                offsetAlong(-travel)
                 fill(recycler)
             }
-            pull = -(dy - travel).toFloat()
+            pull = -(delta - travel).toFloat()
             val next = resist(pull)
-            offsetChildrenVertical(next - bungee)
+            offsetAlong(next - bungee)
             bungee = next
-            return dy
+            return delta
         }
         if (travel == 0) return 0
         scrollOffset += travel
-        offsetChildrenVertical(-travel)
+        offsetAlong(-travel)
         fill(recycler)
         return travel
     }
@@ -166,39 +188,48 @@ class TileLayoutManager(
         state: RecyclerView.State,
         layoutPrefetchRegistry: RecyclerView.LayoutManager.LayoutPrefetchRegistry
     ) {
-        if (dy == 0 || slots.isEmpty() || height <= 0) return
-        val reach = height / 2
-        val top: Int
-        val bottom: Int
-        if (dy > 0) {
-            top = scrollOffset + height
-            bottom = top + dy + reach
+        val delta = if (horizontal) dx else dy
+        if (delta == 0 || slots.isEmpty() || viewport() <= 0) return
+        val reach = viewport() / 2
+        val near: Int
+        val far: Int
+        if (delta > 0) {
+            near = scrollOffset + viewport()
+            far = near + delta + reach
         } else {
-            bottom = scrollOffset
-            top = bottom + dy - reach
+            far = scrollOffset
+            near = far + delta - reach
         }
         val count = minOf(slots.size, state.itemCount)
         for (pos in 0 until count) {
             val slot = slots[pos]
-            if (slot.bottom <= top || slot.top >= bottom) continue
-            val edge = if (dy > 0) slot.top - (scrollOffset + height) else scrollOffset - slot.bottom
+            val slotStart = if (horizontal) slot.left else slot.top
+            val slotEnd = if (horizontal) slot.right else slot.bottom
+            if (slotEnd <= near || slotStart >= far) continue
+            val edge = if (delta > 0) slotStart - (scrollOffset + viewport()) else scrollOffset - slotEnd
             layoutPrefetchRegistry.addPosition(pos, edge.coerceAtLeast(0))
         }
     }
 
     private fun resist(raw: Float): Int {
-        val max = (height / 2.2f).coerceAtLeast(1f)
+        val max = (viewport() / 2.2f).coerceAtLeast(1f)
         val sign = if (raw < 0f) -1f else 1f
         val dist = kotlin.math.abs(raw)
         val eased = max * (1f - 1f / (1f + dist / (max * 0.5f)))
         return (sign * eased).toInt()
     }
 
-    override fun computeVerticalScrollOffset(state: RecyclerView.State) = scrollOffset
+    override fun computeVerticalScrollOffset(state: RecyclerView.State) = if (horizontal) 0 else scrollOffset
 
-    override fun computeVerticalScrollRange(state: RecyclerView.State) = contentHeight
+    override fun computeVerticalScrollRange(state: RecyclerView.State) = if (horizontal) 0 else contentExtent
 
-    override fun computeVerticalScrollExtent(state: RecyclerView.State) = height
+    override fun computeVerticalScrollExtent(state: RecyclerView.State) = if (horizontal) 0 else height
+
+    override fun computeHorizontalScrollOffset(state: RecyclerView.State) = if (horizontal) scrollOffset else 0
+
+    override fun computeHorizontalScrollRange(state: RecyclerView.State) = if (horizontal) contentExtent else 0
+
+    override fun computeHorizontalScrollExtent(state: RecyclerView.State) = if (horizontal) width else 0
 
     /** Cell under a dragged tile's top-left, in grid coordinates. */
     fun cellAt(viewLeft: Float, viewTop: Float): Pair<Int, Int> {
@@ -206,7 +237,12 @@ class TileLayoutManager(
         val cell = if (contentW > 0) contentW / cols else 1
         val col = kotlin.math.round((viewLeft - paddingLeft) / cell).toInt()
         val row = kotlin.math.round((viewTop + scrollOffset - paddingTop) / cell).toInt()
-        return col.coerceAtLeast(0) to row.coerceAtLeast(0)
+        if (!horizontal) return col.coerceAtLeast(0) to row.coerceAtLeast(0)
+        val bandH = height - paddingTop - paddingBottom
+        val side = if (bandH > 0) bandH / cols else 1
+        val gridX = kotlin.math.round((viewLeft + scrollOffset - paddingLeft) / side.toFloat()).toInt().coerceAtLeast(0)
+        val local = kotlin.math.round((viewTop - paddingTop) / side.toFloat()).toInt().coerceAtLeast(0)
+        return (gridX % cols) to (gridX / cols * cols + local)
     }
 
     private fun pack() {
@@ -225,7 +261,12 @@ class TileLayoutManager(
             return true
         }
         var bottom = paddingTop
+        var right = paddingLeft
         var depth = 0
+        val side = if (horizontal) {
+            val band = height - paddingTop - paddingBottom
+            if (band > 0) band / cols else cell
+        } else cell
         for (i in 0 until itemCount) {
             val w = spanOf(i).coerceIn(1, cols)
             val h = rowsOf(i).coerceAtLeast(1)
@@ -257,19 +298,48 @@ class TileLayoutManager(
                     if (!found) row++
                 }
             }
-            val left = paddingLeft + col * cell
-            val top = paddingTop + row * cell
-            val rect = Rect(left, top, left + w * cell, top + h * cell)
+            val rect = if (horizontal) {
+                val (page, local) = bandOf(row, h)
+                val left = paddingLeft + (page * cols + col) * side
+                val top = paddingTop + local * side
+                Rect(left, top, left + w * side, top + h * side)
+            } else {
+                val left = paddingLeft + col * cell
+                val top = paddingTop + row * cell
+                Rect(left, top, left + w * cell, top + h * cell)
+            }
             slots.add(rect)
             if (row + h > depth) depth = row + h
             if (rect.bottom > bottom) bottom = rect.bottom
+            if (rect.right > right) right = rect.right
         }
-        contentHeight = bottom + paddingBottom
+        contentExtent = (if (horizontal) right + paddingRight else bottom + paddingBottom)
+    }
+
+    /** Which sideways band a tile belongs to, so a tile is not cut by the screen edge. */
+    private fun bandOf(row: Int, h: Int): Pair<Int, Int> {
+        val band = cols
+        if (row < 0) return 0 to 0
+        if (h >= band) return (row / band) to 0
+        val page = row / band
+        val local = row % band
+        return if (local + h > band) (page + 1) to 0 else page to local
+    }
+
+    private fun viewport() = if (horizontal) width else height
+
+    private fun offsetAlong(d: Int) {
+        if (horizontal) offsetChildrenHorizontal(d) else offsetChildrenVertical(d)
+    }
+
+    private fun onScreen(slot: Rect, start: Int, end: Int): Boolean {
+        return if (horizontal) slot.right > start && slot.left < end
+        else slot.bottom > start && slot.top < end
     }
 
     private fun fill(recycler: RecyclerView.Recycler) {
-        val top = scrollOffset
-        val bottom = scrollOffset + height
+        val start = scrollOffset
+        val end = scrollOffset + viewport()
         var i = childCount - 1
         while (i >= 0) {
             val child = getChildAt(i) ?: break
@@ -279,7 +349,7 @@ class TileLayoutManager(
             }
             val pos = getPosition(child)
             val slot = slots.getOrNull(pos)
-            if (slot == null || slot.bottom <= top || slot.top >= bottom) {
+            if (slot == null || !onScreen(slot, start, end)) {
                 removeAndRecycleView(child, recycler)
             }
             i--
@@ -292,7 +362,7 @@ class TileLayoutManager(
         for (pos in slots.indices) {
             if (pos in showing) continue
             val slot = slots[pos]
-            if (slot.bottom <= top || slot.top >= bottom) continue
+            if (!onScreen(slot, start, end)) continue
             val child = recycler.getViewForPosition(pos)
             addView(child)
             place(child, slot)
@@ -307,8 +377,8 @@ class TileLayoutManager(
             View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
         )
-        val left = slot.left + lp.leftMargin
-        val t = slot.top - scrollOffset + lp.topMargin + bungee
+        val left = slot.left + lp.leftMargin + if (horizontal) bungee - scrollOffset else 0
+        val t = slot.top + lp.topMargin + if (horizontal) 0 else bungee - scrollOffset
         layoutDecorated(child, left, t, left + child.measuredWidth, t + child.measuredHeight)
     }
 }
